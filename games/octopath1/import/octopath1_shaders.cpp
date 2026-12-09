@@ -1,6 +1,6 @@
-// Octopath Traveler on-device Maxwell shader extractor (UE4 4.27.2 Pak v11).
-// Verified against Base 1.0.0 (01000E200DC58000, SDK 12.3.2.0, BID 65619A04B8A04B10):
-// - RomFS contains <Project>/Content/Paks/*.pak (UE4 Pak v11, unencrypted, Zlib).
+// Octopath Traveler 1 on-device Maxwell shader extractor. Derived from the Octopath Traveler 2 extractor (UE4 4.27.2, Pak v11),
+// where it was verified against Base 1.0.0. NOT verified for Octopath Traveler 1 (010057D006492000): its pak version and
+// layout are still unknown. The OT2 notes below are kept for reference until they are checked against OT1:
 // - Engine/GlobalShaderCache-SF_GLSL_SWITCH.bin and material/UI/effect .uexp assets contain
 //   LZ4-block-compressed Switch GLSL shader blobs ("LSLG") embedding GLSLC control (0x98761234)
 //   and Maxwell code blocks (0x12345678 graphics / 0x12345679 compute).

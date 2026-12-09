@@ -1,4 +1,4 @@
-// Octopath Traveler (01000E200DC58000): scaffold made from games/octopath2. UE4 on NVN.
+// Octopath Traveler (010057D006492000): scaffold made from games/octopath2. UE4 on NVN.
 // TODO: system_resource_size (main.npdm META +0x14), base game build ID, UE4 pak/shader-cache layout (see import/),
 // and which of octopath2's runtime fixes (runtime/src/nvn, gated on game id) this game needs.
 #include <atomic>
@@ -17,7 +17,7 @@ namespace nx {
 const game::Info game::kInfo = {
     "octopath1",
     "Octopath Traveler",
-    0x01000E200DC58000ull,
+    0x010057D006492000ull,
     "io.github.octopath1recomp",
     "private/octopath1",
     0 /* TODO main.npdm META +0x14 (system resource size): 0 until read from the game's main.npdm */,

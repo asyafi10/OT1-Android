@@ -1,6 +1,7 @@
 # Octopath Traveler (1) - bring-up notes
 
-Scaffold copied from games/octopath2. Title ID 01000E200DC58000 (Nintendo Switch version, not the Switch 2 version).
+Scaffold copied from games/octopath2. Title ID 010057D006492000 (BASE; US dump). The update is 010057D006492800 (UPDATE 1.0.5). Nintendo Switch version, not the Switch 2 version.
+In the launcher pick the base .nsp, the update .nsp and prod.keys together (the file picker allows several files).
 
 ## Known TODOs (in the order they will probably show up)
 1. Import (`import/octopath1_shaders.cpp`): the UE4 pak is looked up as `<Project>/Content/Paks/*.pak`. The reader only
