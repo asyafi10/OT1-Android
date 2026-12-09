@@ -4,6 +4,7 @@
 #include <dirent.h>
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <android/log.h>
 #include <jni.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -40,6 +41,7 @@ using HarnessProgress = void (*)(int*, int*);
 HarnessProgress g_harness_progress = nullptr;
 
 void set_error(const std::string& e) {
+    if (!e.empty()) __android_log_print(ANDROID_LOG_ERROR, "octopath1import", "import failed: %s", e.c_str());
     std::lock_guard lk(g_error_lock);
     g_error = e;
 }
@@ -109,6 +111,9 @@ int run(int nsp_fd, const std::string& nsp_name, const std::string& keys, const 
     if (game->exefs().find("sdk") == game->exefs().end()) return fail("ExeFS is missing sdk");
     char id[17];
     for (int i = 0; i < 8; i++) std::snprintf(id + 2 * i, 3, "%02X", main_it->second[0x40 + i]);
+    __android_log_print(ANDROID_LOG_INFO, "octopath1import", "opened title %s, main build id %s", tid_str(game->title_id()).c_str(), id);
+    for (const auto& f : game->exefs())
+        __android_log_print(ANDROID_LOG_INFO, "octopath1import", "exefs file %s: %zu bytes", f.first.c_str(), f.second.size());
 
     // 2. Extract UE4 Pak v11 Maxwell shaders from the game's pak
     g_phase = 2;
@@ -117,6 +122,7 @@ int run(int nsp_fd, const std::string& nsp_name, const std::string& keys, const 
     const std::string extracted = work_dir + "/shaders";
     long blocks = octopath1::extract_shaders(*game, extracted, [](int d, int t) { g_done = d, g_total = t; }, err);
     if (blocks < 0) return fail(err);
+    __android_log_print(ANDROID_LOG_INFO, "octopath1import", "extracted %ld shader blocks", blocks);
 
     // 3. Translate Maxwell -> SPIR-V via libspirvharness.so
     g_phase = 3, g_done = 0, g_total = int(blocks);
