@@ -1,0 +1,71 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      game:
+        description: Game to build
+        type: choice
+        default: octopath1
+        options:
+          - octopath1
+          - octopath2
+  push:
+    paths:
+      - "runtime/**"
+      - "games/**"
+      - "android/**"
+      - "CMakeLists.txt"
+      - ".github/workflows/build-apk.yml"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GAME: ${{ inputs.game || 'octopath1' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build cmake zip unzip
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Android SDK / NDK
+        run: |
+          SDK=/usr/local/lib/android/sdk
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" \
+            "ndk;28.2.13676358" "build-tools;35.0.0" "platforms;android-35"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+
+      - name: Vulkan-Headers 1.4.357
+        run: |
+          git clone --depth 1 --branch v1.4.357 \
+            https://github.com/KhronosGroup/Vulkan-Headers.git "$RUNNER_TEMP/vkh"
+          echo "VULKAN_SDK=$RUNNER_TEMP/vkh" >> "$GITHUB_ENV"
+
+      # libspirvharness.so is not in the repo. Take it from the latest upstream release APK.
+      - name: Get libspirvharness.so from the upstream release APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/rel" private/build/spirv_harness_android
+          gh release download --repo Chakeyy/Solistia-Android --pattern '*.apk' --dir "$RUNNER_TEMP/rel"
+          APK="$(ls "$RUNNER_TEMP"/rel/*.apk | head -n 1)"
+          echo "Using $APK"
+          unzip -j -o "$APK" 'lib/arm64-v8a/libspirvharness.so' -d private/build/spirv_harness_android
+          ls -l private/build/spirv_harness_android/libspirvharness.so
+
+      - name: Build
+        run: bash android/build_apk.sh --game "$GAME" --nce --release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.GAME }}-apk
+          path: private/${{ env.GAME }}/apk_nce/${{ env.GAME }}.apk
+          if-no-files-found: error
