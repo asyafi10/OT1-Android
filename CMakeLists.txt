@@ -273,16 +273,16 @@ else()
     endif()
 endif()
 
-# Octopath Traveler II on-device importer (games/octopath2/import, ImportActivity): extracts UE4 Pak v11
+# Octopath Traveler II on-device importer (games/${NX_GAME}/import, ImportActivity): extracts UE4 Pak v11
 # Maxwell shaders from Majesty-Switch.pak and translates them into <data>/spirv via libspirvharness.so.
-if(ANDROID AND NX_GAME STREQUAL "octopath2")
-    add_library(octopath2import SHARED games/octopath2/import/octopath2_import_jni.cpp
-        games/octopath2/import/octopath2_shaders.cpp
+if(ANDROID AND (NX_GAME STREQUAL "octopath2" OR NX_GAME STREQUAL "octopath1"))
+    add_library(${NX_GAME}import SHARED games/${NX_GAME}/import/${NX_GAME}_import_jni.cpp
+        games/${NX_GAME}/import/${NX_GAME}_shaders.cpp
         "${NX_IMPORTER_DIR}/nximport.cpp" "${NX_IMPORTER_DIR}/nxcrypto.cpp")
-    target_include_directories(octopath2import PRIVATE "${NX_IMPORTER_DIR}" games/octopath2/import)
-    target_compile_options(octopath2import PRIVATE -O2 -fvisibility=hidden -march=armv8-a+crypto)
-    target_link_libraries(octopath2import PRIVATE log dl z)
-    target_link_options(octopath2import PRIVATE -Wl,-z,max-page-size=16384)
+    target_include_directories(${NX_GAME}import PRIVATE "${NX_IMPORTER_DIR}" games/${NX_GAME}/import)
+    target_compile_options(${NX_GAME}import PRIVATE -O2 -fvisibility=hidden -march=armv8-a+crypto)
+    target_link_libraries(${NX_GAME}import PRIVATE log dl z)
+    target_link_options(${NX_GAME}import PRIVATE -Wl,-z,max-page-size=16384)
 endif()
 
 # NX_RELEASE: the runtime and the game's glue only (the recompiled game code does not change with it).
