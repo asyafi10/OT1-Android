@@ -39,3 +39,14 @@ name contains "update" are placed after the base. The importer and the runtime o
 - Crash while running the `sdk` module initializer: SDK 3.5.1's `sdk` has DT_INIT at +0x24 (symbol `_init`), while the
   runtime assumed +0x30 (SDK 9/16), which skipped the function's prologue. The runtime now reads DT_INIT from .dynamic.
 - Not loaded yet: `subsdk0` (the movie module, `movie::Decoder` is the one unresolved import of `main`).
+
+## Second start (after the DT_INIT fix)
+- sdk and main DT_INIT are at +0x24 (log: "sdk DT_INIT at +24"), constructors run, UE4 starts: reads Kingship-Switch.pak, configs,
+  creates the task graph threads, then `nvnDeviceInitialize` (first call from main+1e87238).
+- "nvn: format table not found": the NVN format table is searched in the driver for the entry layout of newer SDKs; NVN API 53
+  (SDK 3.5.1) needs its own layout, so every texture format is taken as 1x1/4 bytes for now. TODO once the crash is cured.
+- Crash with pc=0 right after, from an HLE'd NVN proc (lr = the host-to-guest return stub 0x4400100270; guest caller main+1e90c4c):
+  most likely a driver proc that SDK 3.5.1's NVN does not have was called through a null pointer. The runtime now logs the
+  missing proc names ("nvn: this SDK's driver has no proc ...") and no longer calls them. Set NX_NVN_REAL=1 in config.txt to
+  list every proc's driver address in nvn_trace.txt ("# real <name> = 0" means missing).
+

@@ -15,6 +15,7 @@
 #include <map>
 #include <mutex>
 #include <regex>
+#include <set>
 #include <string>
 
 #include "nvn.h"
@@ -119,7 +120,18 @@ NX_HLE("nvnDeviceGetProcAddress", nvn_device_get_proc_address);
 
 namespace nvn {
 
+// A call through a null driver proc (a name the game's NVN driver does not have, e.g. an older NVN API) would jump to
+// address 0; log it once per caller and answer 0 instead.
+static bool missing_proc(CPU& c, uint64_t fn, const char* what) {
+    if (fn) return false;
+    static std::atomic<int> logged{0};
+    if (logged.fetch_add(1) < 24)
+        log("nvn: %s called a driver proc this SDK does not have (caller lr %s)", what, describe(c.x[30]).c_str());
+    return true;
+}
+
 uint64_t guest_call(CPU& c, uint64_t fn, std::initializer_list<uint64_t> args) {
+    if (missing_proc(c, fn, "guest_call")) return 0;
     uint64_t saved[31];
     std::memcpy(saved, c.x, sizeof saved);
     size_t k = 0;
@@ -131,6 +143,7 @@ uint64_t guest_call(CPU& c, uint64_t fn, std::initializer_list<uint64_t> args) {
 }
 
 float guest_call_f(CPU& c, uint64_t fn, std::initializer_list<uint64_t> args) {
+    if (missing_proc(c, fn, "guest_call_f")) return 0.0f;
     uint64_t saved[31];
     std::memcpy(saved, c.x, sizeof saved);
     V128 v0 = c.v[0];
@@ -184,6 +197,12 @@ uint64_t real_proc_slow(CPU& c, const char* name) {
         std::memcpy(reinterpret_cast<void*>(scratch), name, len + 1);
         real = guest_call(c, loader, {scratch});
         cache[name] = real;
+    }
+    if (!real) {
+        static std::mutex warn_lock;
+        static std::set<std::string> warned;
+        std::lock_guard lk(warn_lock);
+        if (warned.insert(name).second) log("nvn: this SDK's driver has no proc %s", name);
     }
     {
         std::lock_guard lk(g_lock);
