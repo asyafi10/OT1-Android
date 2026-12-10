@@ -9,6 +9,7 @@
 
 #include <cstdlib>
 #include <memory>
+#include <string>
 #include <mutex>
 #include <vector>
 
@@ -57,6 +58,14 @@ void open_image() {
         int f = open_read(path);
         if (f < 0) fatal("game: cannot open %s", path);
         in.push_back({shown, f});
+    }
+    // More game files (an update NSP): NX_GAME_FD2 + NX_GAME_NAME2, NX_GAME_FD3 + NX_GAME_NAME3, ...
+    for (int k = 2; k <= 8; k++) {
+        const std::string fk = "NX_GAME_FD" + std::to_string(k), nk = "NX_GAME_NAME" + std::to_string(k);
+        const char* xf = std::getenv(fk.c_str());
+        if (!xf || !*xf) break;
+        const char* xn = std::getenv(nk.c_str());
+        in.push_back({xn && *xn ? xn : "update.nsp", std::atoi(xf)});
     }
     std::vector<int> keys;  // read while opening, then closed
     const char* k = std::getenv("NX_KEYS");

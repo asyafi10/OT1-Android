@@ -4,11 +4,13 @@ Scaffold copied from games/octopath2. Title ID 010057D006492000 (BASE; US dump).
 In the launcher pick the base .nsp, the update .nsp and prod.keys together (the file picker allows several files).
 
 ## Known TODOs (in the order they will probably show up)
-1. Import (`import/octopath1_shaders.cpp`): the UE4 pak is looked up as `<Project>/Content/Paks/*.pak`. The reader only
-   understands UE4 Pak **v11**; if OT1's pak is another version the import stops with a message that names the
-   version and lists the paks it found. Send that message to whoever works on the importer.
-2. `game.cpp`: `system_resource_size` (main.npdm META +0x14) is 0 and `main_build_id` is null (any build accepted).
-   Fill both in from your own dump once known.
+1. Import (`import/octopath1_shaders.cpp`): the UE4 pak is looked up as `<Project>/Content/Paks/*.pak` (OT1: Kingship/Content/Paks/
+   Kingship-Switch.pak, UE4 Pak **v4**). v4 and v11 indexes are read. Every import writes `pak_index.txt` (all files in the pak)
+   into the data folder and logs a summary (tag `octopath1import`: entry counts per group/extension, shader scan counters).
+   If no shader block is found the error message carries the counters; send it together with pak_index.txt.
+2. `game.cpp`: `system_resource_size` is 0 (matches the OT1 NPDM, per the Peanuts Native notes) and `main_build_id` is null
+   (any build accepted). The importer logs the real build ID of `main`; the 1.0.5 value reported by Peanuts Native is
+   67DACC049CEEE858... Pin it here only after the log shows the same value (a wrong value stops the game at startup).
 3. `runtime/src/nvn/*`: many fixes are gated on `game::kInfo.id == "octopath2"`. They are OFF for octopath1 on
    purpose. Turn them on one by one, testing each alone.
 4. Launcher (`Launcher.java`): `KNOWN_BUILDS` is empty (any build accepted).
@@ -16,3 +18,8 @@ In the launcher pick the base .nsp, the update .nsp and prod.keys together (the 
    so it installs next to the Octopath 2 build without sharing files.
 
 Bring your own legally dumped game and prod.keys. Never commit game files or keys.
+
+## Base + update
+The launcher now lets you select the base .nsp and the update .nsp together (plus prod.keys separately). Files whose
+name contains "update" are placed after the base. The importer and the runtime open all of them as one image
+(runtime: NX_GAME_FD / NX_GAME_FD2 ...), so the patched RomFS/ExeFS of update 1.0.5 is what is read.

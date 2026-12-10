@@ -24,7 +24,7 @@ import java.io.File;
  * (Importer, games/octopath1/import). Started by Launcher with the game's URI and name.
  */
 public class ImportActivity extends Activity {
-    static final String EXTRA_URI = "uri", EXTRA_NAME = "name";
+    static final String EXTRA_URI = "uri", EXTRA_NAME = "name", EXTRA_URIS = "uris", EXTRA_NAMES = "names";
 
     TextView status;
     ProgressBar bar;
@@ -88,8 +88,13 @@ public class ImportActivity extends Activity {
     }
 
     void start() {
-        final Uri uri = Uri.parse(getIntent().getStringExtra(EXTRA_URI));
-        final String name = getIntent().getStringExtra(EXTRA_NAME);
+        String[] uriList = getIntent().getStringArrayExtra(EXTRA_URIS);
+        String[] nameList = getIntent().getStringArrayExtra(EXTRA_NAMES);
+        if (uriList == null || nameList == null || uriList.length == 0 || uriList.length != nameList.length) {
+            uriList = new String[] {getIntent().getStringExtra(EXTRA_URI)};
+            nameList = new String[] {getIntent().getStringExtra(EXTRA_NAME)};
+        }
+        final String[] uris = uriList, names = nameList;
         final File keys = Launcher.keysFile(this, "prod.keys"), titleKeys = Launcher.keysFile(this, "title.keys");
         final File data = Launcher.dataDir(), work = new File(getCacheDir(), "import");
         running = true;
@@ -99,14 +104,29 @@ public class ImportActivity extends Activity {
             public void run() {
                 int rc;
                 String error = "";
-                try (ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(uri, "r")) {
+                java.util.List<ParcelFileDescriptor> pfds = new java.util.ArrayList<>();
+                try {
+                    int[] fds = new int[uris.length];
+                    for (int k = 0; k < uris.length; k++) {
+                        ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(Uri.parse(uris[k]), "r");
+                        if (pfd == null) throw new java.io.FileNotFoundException(names[k]);
+                        pfds.add(pfd);
+                        fds[k] = pfd.getFd();
+                    }
                     int jobs = Math.max(2, Runtime.getRuntime().availableProcessors());
-                    rc = Importer.run(pfd.getFd(), name, keys.getPath(), titleKeys.exists() ? titleKeys.getPath() : "",
+                    rc = Importer.run(fds, names, keys.getPath(), titleKeys.exists() ? titleKeys.getPath() : "",
                             data.getPath(), work.getPath(), jobs);
                     if (rc != 0) error = Importer.error();
                 } catch (Exception e) {
                     rc = 1;
                     error = String.valueOf(e.getMessage());
+                } finally {
+                    for (ParcelFileDescriptor pfd : pfds) {
+                        try {
+                            pfd.close();
+                        } catch (Exception ignored) {
+                        }
+                    }
                 }
                 final int result = rc;
                 final String message = error;

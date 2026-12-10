@@ -15,6 +15,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -22,6 +23,13 @@
 #include <vector>
 
 #include "nxgame.h"
+
+#if defined(__ANDROID__)
+#include <android/log.h>
+#define OLOG(...) __android_log_print(ANDROID_LOG_INFO, "octopath1import", __VA_ARGS__)
+#else
+#define OLOG(...) ((void)0)
+#endif
 
 #if defined(_WIN32)
 #include <direct.h>
@@ -241,6 +249,7 @@ struct PakEntryInfo {
     uint64_t uncomp_size = 0;
     uint32_t comp_method = 0;
     uint32_t block_count = 0;
+    bool abs_blocks = false;  // UE4 Pak v4: compression block offsets are absolute in the pak (v5+: relative to the entry)
 };
 
 bool decode_pak_entry(const uint8_t* enc, size_t enc_sz, int32_t eoff, PakEntryInfo& out) {
@@ -315,8 +324,13 @@ bool read_pak_file(const nxi::GameImage& game, const nxi::GameImage::Entry& pak,
     out_buf.resize(size_t(e.uncomp_size));
     size_t dst_pos = 0;
     for (uint32_t i = 0; i < bc; i++) {
-        const uint64_t bs = le64(raw_buf.data() + 52 + size_t(i) * 16);
-        const uint64_t be = le64(raw_buf.data() + 60 + size_t(i) * 16);
+        uint64_t bs = le64(raw_buf.data() + 52 + size_t(i) * 16);
+        uint64_t be = le64(raw_buf.data() + 60 + size_t(i) * 16);
+        if (e.abs_blocks) {
+            if (bs < e.offset || be < e.offset) return false;
+            bs -= e.offset;
+            be -= e.offset;
+        }
         if (be <= bs || be > raw_buf.size() || dst_pos >= out_buf.size()) return false;
         uLongf dst_len = static_cast<uLongf>(out_buf.size() - dst_pos);
         int zr = uncompress(out_buf.data() + dst_pos, &dst_len, raw_buf.data() + bs, static_cast<uLong>(be - bs));
@@ -380,13 +394,14 @@ long extract_shaders(const nxi::GameImage& game, const std::string& out_dir,
             }
         }
         if (magic_pos < 17) throw Fail("invalid UE4 Pak footer magic");
-        {
-            const uint32_t pak_ver = le32(tail + magic_pos + 4);
-            if (pak_ver != 11) {
-                throw Fail("UE4 Pak version " + std::to_string(pak_ver) + " in " + pak_path +
-                           " (this importer only reads v11). Paks seen: " + seen);
-            }
+        const uint32_t pak_ver = le32(tail + magic_pos + 4);
+        if (pak_ver != 11 && pak_ver != 4) {
+            throw Fail("UE4 Pak version " + std::to_string(pak_ver) + " in " + pak_path +
+                       " (this importer reads v4 and v11). Paks seen: " + seen);
         }
+        const bool is_v4 = pak_ver == 4;
+        std::vector<PakEntryInfo> candidates;
+        if (!is_v4) {
         const uint8_t* footer = tail + (magic_pos - 17);
         if (footer[16] != 0) throw Fail("encrypted UE4 Pak index is not supported");
         const uint64_t index_off = le64(footer + 25);
@@ -424,7 +439,6 @@ long extract_shaders(const nxi::GameImage& game, const std::string& out_dir,
         const uint8_t* enc_data = pidx.data() + p;
 
         // 3. Parse FullDirectoryIndex and collect candidate shader containers.
-        std::vector<PakEntryInfo> candidates;
         {
             std::vector<uint8_t> fdir(static_cast<size_t>(fd_sz));
             if (game.read(*pak, fd_off, fdir.data(), fdir.size()) != fdir.size()) {
@@ -471,6 +485,89 @@ long extract_shaders(const nxi::GameImage& game, const std::string& out_dir,
         }
         // Release primary index now that all candidate PakEntryInfo structs are decoded.
         std::vector<uint8_t>().swap(pidx);
+        } else {
+            // UE4 Pak v4 (UE4.18, Octopath Traveler 1): a flat index. Footer: [IndexEncrypted(1)] Magic(4) Version(4)
+            // IndexOffset(8) IndexSize(8) IndexHash(20). Index: MountPoint FString, NumEntries(4), then per entry
+            // Filename FString + FPakEntry (Offset, Size, UncompressedSize, CompressionMethod(4), Hash(20),
+            // [BlockCount + 16-byte blocks when compressed], Flags(1), CompressionBlockSize(4)).
+            if (tail[magic_pos - 1] != 0) throw Fail("encrypted UE4 Pak index is not supported");
+            const uint64_t index_off = le64(tail + magic_pos + 8);
+            const uint64_t index_sz = le64(tail + magic_pos + 16);
+            if (index_sz == 0 || index_off + index_sz > pak->size || index_sz > (256u << 20)) {
+                throw Fail("invalid UE4 Pak v4 index bounds (offset " + std::to_string(index_off) + ", size " +
+                           std::to_string(index_sz) + ")");
+            }
+            std::vector<uint8_t> idx(static_cast<size_t>(index_sz));
+            if (game.read(*pak, index_off, idx.data(), idx.size()) != idx.size()) {
+                throw Fail("failed reading the pak v4 index");
+            }
+            size_t q = 0;
+            std::string mount, name;
+            if (!read_fstring(idx.data(), idx.size(), q, mount) || q + 4 > idx.size()) {
+                throw Fail("truncated UE4 Pak v4 index");
+            }
+            const int32_t nent = sle32(idx.data() + q);
+            q += 4;
+            if (nent < 0 || nent > 4000000) throw Fail("implausible UE4 Pak v4 entry count " + std::to_string(nent));
+            std::string listing = "# pak: " + pak_path + "  version 4  mount: " + mount + "  entries: " +
+                                  std::to_string(nent) + "\n# name\toffset\tcomp_size\tuncomp_size\tmethod\tblocks\n";
+            std::map<std::string, int> by_ext, by_group, by_method;
+            for (int32_t i = 0; i < nent; i++) {
+                if (!read_fstring(idx.data(), idx.size(), q, name)) throw Fail("truncated UE4 Pak v4 entry name");
+                if (q + 48 > idx.size()) throw Fail("truncated UE4 Pak v4 entry");
+                PakEntryInfo e;
+                e.offset = le64(idx.data() + q);
+                e.comp_size = le64(idx.data() + q + 8);
+                e.uncomp_size = le64(idx.data() + q + 16);
+                e.comp_method = le32(idx.data() + q + 24);
+                e.abs_blocks = true;
+                q += 48;  // 8+8+8+4 + Hash(20)
+                if (e.comp_method != 0) {
+                    if (q + 4 > idx.size()) throw Fail("truncated UE4 Pak v4 entry blocks");
+                    e.block_count = le32(idx.data() + q);
+                    q += 4;
+                    if (e.block_count > 100000 || q + uint64_t(e.block_count) * 16 > idx.size()) {
+                        throw Fail("invalid UE4 Pak v4 block table");
+                    }
+                    q += size_t(e.block_count) * 16;
+                }
+                if (q + 5 > idx.size()) throw Fail("truncated UE4 Pak v4 entry flags");
+                q += 5;  // Flags(1) + CompressionBlockSize(4)
+
+                const std::string nl = to_lower_ascii(name);
+                const size_t dot = nl.find_last_of('.');
+                const std::string ext = dot == std::string::npos ? "(none)" : nl.substr(dot);
+                const bool is_gsc = name.find("GlobalShaderCache") != std::string::npos;
+                const char* grp = is_gsc                       ? "global"
+                                  : starts_with(name, "Engine/") ? "engine"
+                                  : name.find("/Content/") != std::string::npos || starts_with(name, "Kingship/") ? "game"
+                                                                 : "other";
+                by_ext[ext]++;
+                by_group[grp]++;
+                by_method[std::to_string(e.comp_method)]++;
+                char row[64 + 4 * 24];
+                std::snprintf(row, sizeof row, "\t%llu\t%llu\t%llu\t%u\t%u\n", (unsigned long long)e.offset,
+                              (unsigned long long)e.comp_size, (unsigned long long)e.uncomp_size, e.comp_method,
+                              e.block_count);
+                listing += name + row;
+
+                const bool sound_or_movie = contains_icase(nl, "/sound/") || contains_icase(nl, "/movie/");
+                if (is_gsc || (!sound_or_movie && ends_with(name, ".uexp") && e.uncomp_size >= 1024 &&
+                               e.uncomp_size <= (32u << 20))) {
+                    candidates.push_back(e);
+                }
+            }
+            write_file(out_dir + "/pak_index.txt", reinterpret_cast<const uint8_t*>(listing.data()), listing.size());
+            std::string sum = "pak v4: " + std::to_string(nent) + " entries, " + std::to_string(candidates.size()) +
+                              " shader candidates. groups:";
+            for (const auto& kv : by_group) sum += " " + kv.first + "=" + std::to_string(kv.second);
+            sum += ". methods:";
+            for (const auto& kv : by_method) sum += " " + kv.first + "=" + std::to_string(kv.second);
+            sum += ". extensions:";
+            for (const auto& kv : by_ext) sum += " " + kv.first + "=" + std::to_string(kv.second);
+            OLOG("%s", sum.c_str());
+            OLOG("pak v4 mount point '%s'; full listing in pak_index.txt", mount.c_str());
+        }
 
         // Sort by Pak file offset for sequential AES-CTR I/O throughput.
         std::sort(candidates.begin(), candidates.end(),
@@ -488,6 +585,19 @@ long extract_shaders(const nxi::GameImage& game, const std::string& out_dir,
         std::set<std::string> seen_ctrl;
         long written = 0;
         char line[512];
+        size_t n_read = 0, n_fail = 0, n_lslg = 0, n_ctrl = 0, n_raw_glslc = 0, n_raw_code = 0;
+        uint64_t n_bytes = 0;
+        auto count4 = [](const uint8_t* d, size_t n, uint8_t b0, uint8_t b1, uint8_t b2, uint8_t b3) {
+            size_t c = 0, pos = 0;
+            while (pos + 4 <= n) {
+                const uint8_t* h = static_cast<const uint8_t*>(std::memchr(d + pos, b0, n - pos - 3));
+                if (!h) break;
+                const size_t i = size_t(h - d);
+                if (d[i + 1] == b1 && d[i + 2] == b2 && d[i + 3] == b3) c++;
+                pos = i + 1;
+            }
+            return c;
+        };
 
         auto emit_stage = [&](const uint8_t* base, size_t base_sz, size_t code_off, size_t ctrl_off, size_t ctrl_sz) {
             if (ctrl_off + 0x710 > base_sz) return;
@@ -527,9 +637,18 @@ long extract_shaders(const nxi::GameImage& game, const std::string& out_dir,
         // 4. Scan candidate files for LZ4-compressed "LSLG" UE4 Switch shader blobs.
         for (size_t ci = 0; ci < candidates.size(); ci++) {
             if (progress && (ci % 16 == 0)) progress(int(ci), total);
-            if (!read_pak_file(game, *pak, candidates[ci], raw_buf, file_buf)) continue;
+            if (!read_pak_file(game, *pak, candidates[ci], raw_buf, file_buf)) {
+                n_fail++;
+                continue;
+            }
             const uint8_t* data = file_buf.data();
             const size_t n = file_buf.size();
+            n_read++;
+            n_bytes += n;
+            if (ci < 400 && n >= 8) {  // raw scan of the first files: shaders stored without the LSLG wrapper?
+                n_raw_glslc += count4(data, n, 0x34, 0x12, 0x76, 0x98);
+                n_raw_code += count4(data, n, 0x78, 0x56, 0x34, 0x12);
+            }
             size_t pos = 0;
             while (pos + 4 <= n) {
                 const uint8_t* hit = static_cast<const uint8_t*>(std::memchr(data + pos, 'L', n - pos - 3));
@@ -540,6 +659,7 @@ long extract_shaders(const nxi::GameImage& game, const std::string& out_dir,
                     continue;
                 }
                 pos = idx + 4;
+                n_lslg++;
                 const size_t backs[4] = {1, 2, 3, 0};
                 for (size_t back : backs) {
                     if (idx < back + 4) continue;
@@ -565,6 +685,7 @@ long extract_shaders(const nxi::GameImage& game, const std::string& out_dir,
                     for (size_t c = 0; c + 0x710 <= bsz; c++) {
                         if (blob[c] != 0x34 || blob[c + 1] != 0x12 || blob[c + 2] != 0x76 || blob[c + 3] != 0x98)
                             continue;
+                        n_ctrl++;
                         const uint32_t s = le32(blob + c + 0x704);
                         if (s == 0 || s > bsz) continue;
                         bool matched = false;
@@ -586,7 +707,18 @@ long extract_shaders(const nxi::GameImage& game, const std::string& out_dir,
             }
         }
 
-        if (written == 0) throw Fail("0 valid Maxwell shader blocks extracted from the pak");
+        {
+            char st[400];
+            std::snprintf(st, sizeof st,
+                          "shader scan: %zu candidate files, %zu read (%llu MB), %zu failed to read, 'LSLG' hits %zu, "
+                          "GLSLC controls %zu, shader blocks written %ld; raw scan of the first 400 files: GLSLC magic %zu, "
+                          "Maxwell code magic %zu",
+                          candidates.size(), n_read, (unsigned long long)(n_bytes >> 20), n_fail, n_lslg, n_ctrl, written,
+                          n_raw_glslc, n_raw_code);
+            OLOG("%s", st);
+            if (written == 0) throw Fail(std::string("0 valid Maxwell shader blocks extracted from the pak (pak v") +
+                                         std::to_string(pak_ver) + "). " + st + ". Full file list: pak_index.txt");
+        }
         write_file(gdir + "/manifest.tsv", reinterpret_cast<const uint8_t*>(manifest.data()), manifest.size());
         if (progress) progress(total, total);
         return written;

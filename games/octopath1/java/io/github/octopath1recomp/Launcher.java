@@ -356,18 +356,41 @@ public class Launcher extends Activity {
 
     String gameName() { return prefs().getString("name", ""); }
 
+    /** Every picked game file, base first and then the update; the old single-file preference still works. */
+    String[] gameUris() {
+        String all = prefs().getString("uris", null);
+        if (all != null && !all.isEmpty()) return all.split("\n");
+        String one = gameUri();
+        return one == null ? new String[0] : new String[] {one};
+    }
+
+    String[] gameNames() {
+        String all = prefs().getString("names", null);
+        String[] u = gameUris();
+        if (all != null && !all.isEmpty()) {
+            String[] n = all.split("\n");
+            if (n.length == u.length) return n;
+        }
+        String[] n = new String[u.length];
+        for (int k = 0; k < n.length; k++) n[k] = k == 0 ? gameName() : "update.nsp";
+        return n;
+    }
+
     static File keysFile(Context c, String name) { return new File(new File(c.getFilesDir(), "keys"), name); }
 
     boolean hasKeys() { return keysFile(this, "prod.keys").length() > 0; }
 
     boolean gameReadable() {
-        String u = gameUri();
-        if (u == null) return false;
-        try (ParcelFileDescriptor f = getContentResolver().openFileDescriptor(Uri.parse(u), "r")) {
-            return f != null;
-        } catch (Exception e) {
-            return false;
+        String[] all = gameUris();
+        if (all.length == 0) return false;
+        for (String u : all) {
+            try (ParcelFileDescriptor f = getContentResolver().openFileDescriptor(Uri.parse(u), "r")) {
+                if (f == null) return false;
+            } catch (Exception e) {
+                return false;
+            }
         }
+        return true;
     }
 
     boolean prepared() {
@@ -432,20 +455,43 @@ public class Launcher extends Activity {
         startActivityForResult(i, request);
     }
 
-    void onGamePicked(Uri uri) {
-        String name = displayName(uri);
-        String lower = name.toLowerCase(Locale.ROOT);
-        if (!lower.endsWith(".nsp") && !lower.endsWith(".xci")) {
-            tell(t("Archivo no válido", "Not a game file"),
-                    t("Elige el archivo .nsp o .xci del juego base (no el de la actualización).",
-                            "Choose the base game's .nsp or .xci file (not an update)."));
-            return;
+    void onGamePicked(Intent data) {
+        List<Uri> picked = new ArrayList<>();
+        ClipData clip = data.getClipData();
+        if (clip != null) {
+            for (int k = 0; k < clip.getItemCount(); k++) picked.add(clip.getItemAt(k).getUri());
+        } else if (data.getData() != null) {
+            picked.add(data.getData());
         }
-        try {
-            getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        } catch (Exception ignored) {
+        if (picked.isEmpty()) return;
+        List<Uri> base = new ArrayList<>(), updates = new ArrayList<>();
+        for (Uri uri : picked) {
+            String lower = displayName(uri).toLowerCase(Locale.ROOT);
+            if (!lower.endsWith(".nsp") && !lower.endsWith(".xci")) {
+                tell(t("Archivo no válido", "Not a game file"),
+                        t("Elige el .nsp o .xci del juego base y, si lo tienes, el .nsp de la actualización (puedes marcar los dos a la vez).",
+                                "Choose the base game's .nsp or .xci and, if you have it, the update .nsp (you can select both at once)."));
+                return;
+            }
+            (lower.contains("update") ? updates : base).add(uri);
         }
-        prefs().edit().putString("uri", uri.toString()).putString("name", name).apply();
+        List<Uri> ordered = new ArrayList<>(base);
+        ordered.addAll(updates);  // the base game first, then its update
+        StringBuilder us = new StringBuilder(), ns = new StringBuilder();
+        for (Uri uri : ordered) {
+            try {
+                getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (Exception ignored) {
+            }
+            if (us.length() > 0) {
+                us.append('\n');
+                ns.append('\n');
+            }
+            us.append(uri.toString());
+            ns.append(displayName(uri));
+        }
+        prefs().edit().putString("uri", ordered.get(0).toString()).putString("name", displayName(ordered.get(0)))
+                .putString("uris", us.toString()).putString("names", ns.toString()).apply();
     }
 
     void onKeysPicked(Intent data) {
@@ -486,6 +532,8 @@ public class Launcher extends Activity {
         Intent i = new Intent(this, ImportActivity.class);
         i.putExtra(ImportActivity.EXTRA_URI, gameUri());
         i.putExtra(ImportActivity.EXTRA_NAME, gameName());
+        i.putExtra(ImportActivity.EXTRA_URIS, gameUris());
+        i.putExtra(ImportActivity.EXTRA_NAMES, gameNames());
         startActivityForResult(i, PREPARE);
     }
 
@@ -495,6 +543,13 @@ public class Launcher extends Activity {
             if (f == null) return false;
             Os.setenv("NX_GAME_FD", String.valueOf(f.detachFd()), true);
             Os.setenv("NX_GAME_NAME", gameName(), true);
+            String[] allUris = gameUris(), allNames = gameNames();
+            for (int k = 1; k < allUris.length && k < 8; k++) {  // the update (and any more files): NX_GAME_FD2, NX_GAME_NAME2, ...
+                ParcelFileDescriptor extra = getContentResolver().openFileDescriptor(Uri.parse(allUris[k]), "r");
+                if (extra == null) return false;
+                Os.setenv("NX_GAME_FD" + (k + 1), String.valueOf(extra.detachFd()), true);
+                Os.setenv("NX_GAME_NAME" + (k + 1), allNames[k], true);
+            }
             Os.setenv("NX_KEYS", keysFile(this, "prod.keys").getPath(), true);
             File tk = keysFile(this, "title.keys");
             if (tk.exists()) Os.setenv("NX_TITLE_KEYS", tk.getPath(), true);
@@ -1596,7 +1651,7 @@ public class Launcher extends Activity {
                 t("ELEGIR", "CHOOSE"),
                 new View.OnClickListener() {
                     @Override
-                    public void onClick(View v) { pick(PICK_GAME, "*/*", false); }
+                    public void onClick(View v) { pick(PICK_GAME, "*/*", true); }
                 }, null, null, false);
 
         keysSub = addActionRow(list,
@@ -1616,7 +1671,7 @@ public class Launcher extends Activity {
                     @Override
                     public void onClick(View v) {
                         if (!hasAccess()) { askAccess(); return; }
-                        if (gameUri() == null || !gameReadable()) { pick(PICK_GAME, "*/*", false); return; }
+                        if (gameUri() == null || !gameReadable()) { pick(PICK_GAME, "*/*", true); return; }
                         if (!hasKeys()) { pick(PICK_KEYS, "*/*", true); return; }
                         prepare();
                     }
@@ -2642,7 +2697,7 @@ public class Launcher extends Activity {
             return;
         }
         if (gameUri() != null) {
-            if (!gameReadable()) pick(PICK_GAME, "*/*", false);
+            if (!gameReadable()) pick(PICK_GAME, "*/*", true);
             else if (!hasKeys()) pick(PICK_KEYS, "*/*", true);
             else if (!prepared()) prepare();
             else if (openGameForRuntime()) launchGameWithTransition();
@@ -2650,7 +2705,7 @@ public class Launcher extends Activity {
             return;
         }
         if (!hasData()) {
-            pick(PICK_GAME, "*/*", false);
+            pick(PICK_GAME, "*/*", true);
             return;
         }
         if (wrongBuild() != null) {
@@ -3010,9 +3065,9 @@ public class Launcher extends Activity {
             refresh();
             return;
         }
-        if (data.getData() == null) return;
+        if (data.getData() == null && !(request == PICK_GAME && data.getClipData() != null)) return;
         if (request == PICK_GAME) {
-            onGamePicked(data.getData());
+            onGamePicked(data);
             refresh();
             return;
         }

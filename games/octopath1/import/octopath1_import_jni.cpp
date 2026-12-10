@@ -85,14 +85,30 @@ void ensure_dir(const std::string& path) {
     }
 }
 
-int run(int nsp_fd, const std::string& nsp_name, const std::string& keys, const std::string& title_keys,
-        const std::string& data_dir, const std::string& work_dir, int jobs) {
+bool copy_file(const std::string& from, const std::string& to) {
+    FILE* in = std::fopen(from.c_str(), "rb");
+    if (!in) return false;
+    FILE* out = std::fopen(to.c_str(), "wb");
+    if (!out) {
+        std::fclose(in);
+        return false;
+    }
+    char buf[1 << 16];
+    size_t n;
+    while ((n = std::fread(buf, 1, sizeof buf, in)) > 0) std::fwrite(buf, 1, n, out);
+    std::fclose(in);
+    std::fclose(out);
+    return true;
+}
+
+int run(const std::vector<int>& nsp_fds, const std::vector<std::string>& nsp_names, const std::string& keys,
+        const std::string& title_keys, const std::string& data_dir, const std::string& work_dir, int jobs) {
     g_phase = 1, g_done = 0, g_total = 0;
     set_error("");
 
     // 1. Open and validate the user's XCI/NSP dump + keys
     std::vector<nxi::InputFile> in;
-    in.push_back({nsp_name, nsp_fd});
+    for (size_t k = 0; k < nsp_fds.size(); k++) in.push_back({nsp_names[k], nsp_fds[k]});  // base first, then the update
     int kfd = open(keys.c_str(), O_RDONLY | O_CLOEXEC);
     if (kfd < 0) return fail("cannot read prod.keys");
     in.push_back({"prod.keys", kfd});
@@ -121,6 +137,8 @@ int run(int nsp_fd, const std::string& nsp_name, const std::string& keys, const 
     ensure_dir(work_dir);
     const std::string extracted = work_dir + "/shaders";
     long blocks = octopath1::extract_shaders(*game, extracted, [](int d, int t) { g_done = d, g_total = t; }, err);
+    ensure_dir(data_dir);
+    copy_file(extracted + "/pak_index.txt", data_dir + "/pak_index.txt");  // the list of files in the pak, for diagnosis
     if (blocks < 0) return fail(err);
     __android_log_print(ANDROID_LOG_INFO, "octopath1import", "extracted %ld shader blocks", blocks);
 
@@ -149,7 +167,7 @@ int run(int nsp_fd, const std::string& nsp_name, const std::string& keys, const 
     remove_tree(old);
     remove_tree(work_dir);
     if (FILE* f = std::fopen((out + "/import.txt").c_str(), "w")) {
-        std::fprintf(f, "%s\n%s\n%ld shaders\nschema=3\n", nsp_name.c_str(), id, blocks);
+        std::fprintf(f, "%s\n%s\n%ld shaders\nschema=3\n", nsp_names.empty() ? "" : nsp_names.front().c_str(), id, blocks);
         std::fclose(f);
     }
     g_phase = 5;
@@ -160,11 +178,22 @@ int run(int nsp_fd, const std::string& nsp_name, const std::string& keys, const 
 
 extern "C" {
 
-JNIEXPORT jint JNICALL Java_io_github_octopath1recomp_Importer_run(JNIEnv* env, jclass, jint nsp_fd, jstring nsp_name,
-                                                                   jstring keys, jstring title_keys, jstring data_dir,
+JNIEXPORT jint JNICALL Java_io_github_octopath1recomp_Importer_run(JNIEnv* env, jclass, jintArray nsp_fds,
+                                                                   jobjectArray nsp_names, jstring keys,
+                                                                   jstring title_keys, jstring data_dir,
                                                                    jstring work_dir, jint jobs) {
-    return run(nsp_fd, jstr(env, nsp_name), jstr(env, keys), jstr(env, title_keys), jstr(env, data_dir),
-               jstr(env, work_dir), jobs);
+    std::vector<int> fds;
+    std::vector<std::string> names;
+    const jsize n = env->GetArrayLength(nsp_fds);
+    jint* p = env->GetIntArrayElements(nsp_fds, nullptr);
+    for (jsize i = 0; i < n; i++) fds.push_back(p[i]);
+    env->ReleaseIntArrayElements(nsp_fds, p, JNI_ABORT);
+    for (jsize i = 0; i < n; i++) {
+        jstring s = static_cast<jstring>(env->GetObjectArrayElement(nsp_names, i));
+        names.push_back(jstr(env, s));
+        if (s) env->DeleteLocalRef(s);
+    }
+    return run(fds, names, jstr(env, keys), jstr(env, title_keys), jstr(env, data_dir), jstr(env, work_dir), jobs);
 }
 
 JNIEXPORT jintArray JNICALL Java_io_github_octopath1recomp_Importer_progress(JNIEnv* env, jclass) {
