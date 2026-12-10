@@ -33,3 +33,9 @@ name contains "update" are placed after the base. The importer and the runtime o
   `pak_probe.txt` (head bytes and strings of the global shader cache) next to `pak_index.txt`.
 - main build id seen by the importer (base + update 1.0.5 opened together): 0D8A6A8804A6654C. Do not pin
   `main_build_id` to the 67DACC... value quoted by Peanuts Native; it is not the same kind of ID.
+
+## First start (runtime) on the phone
+- Prepare finished and the game started: main and sdk load, nn::init::Start runs, nninitStartup sets the 3.2 GB heap.
+- Crash while running the `sdk` module initializer: SDK 3.5.1's `sdk` has DT_INIT at +0x24 (symbol `_init`), while the
+  runtime assumed +0x30 (SDK 9/16), which skipped the function's prologue. The runtime now reads DT_INIT from .dynamic.
+- Not loaded yet: `subsdk0` (the movie module, `movie::Decoder` is the one unresolved import of `main`).

@@ -805,6 +805,18 @@ void crash(int sig, siginfo_t* info, void* uc) {
     if (nx::self_thread()) {
         nx::CPU& c = nx::current_cpu();
         nx::log("  guest lr %s  sp %llx", nx::describe(c.x[30]).c_str(), (unsigned long long)c.x[31]);
+        {
+            const uint64_t lr = c.x[30];
+            if (lr >= 0x4000100000ull + 64 && lr < 0x4010000000ull && (lr & 3) == 0) {  // inside a loaded module
+                std::string words;
+                char w[16];
+                for (int k = -12; k < 4; k++) {
+                    std::snprintf(w, sizeof w, "%08x ", *reinterpret_cast<const volatile uint32_t*>(lr + k * 4));
+                    words += w;
+                }
+                nx::log("  code words around lr (-48..+12): %s", words.c_str());
+            }
+        }
         for (int k = 0; k < 32; k += 4)
             nx::log("  x%-2d %016llx %016llx %016llx %016llx", k, (unsigned long long)c.x[k],
                     (unsigned long long)c.x[k + 1], (unsigned long long)c.x[k + 2], (unsigned long long)c.x[k + 3]);
