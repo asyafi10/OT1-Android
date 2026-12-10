@@ -23,3 +23,13 @@ Bring your own legally dumped game and prod.keys. Never commit game files or key
 The launcher now lets you select the base .nsp and the update .nsp together (plus prod.keys separately). Files whose
 name contains "update" are placed after the base. The importer and the runtime open all of them as one image
 (runtime: NX_GAME_FD / NX_GAME_FD2 ...), so the patched RomFS/ExeFS of update 1.0.5 is what is read.
+
+## Findings so far (first successful pak read)
+- Pak: Kingship/Content/Paks/Kingship-Switch.pak, version 4, 103,018 entries (zlib, 64 KB blocks), 22,711 .uexp candidates
+  read without errors (7.5 GB, ~20 s). Shader files: `Engine/GlobalShaderCache-GLSL_SWITCH.bin` (3.3 MB) is the only
+  obvious one; materials keep their shaders inside the cooked .uexp files.
+- No `LSLG` (OT2 format) and no raw GLSLC control blocks were found in the candidates, so OT1 stores shader code
+  differently (UE4.18). The importer now also tries to inflate every zlib stream inside the candidates and writes
+  `pak_probe.txt` (head bytes and strings of the global shader cache) next to `pak_index.txt`.
+- main build id seen by the importer (base + update 1.0.5 opened together): 0D8A6A8804A6654C. Do not pin
+  `main_build_id` to the 67DACC... value quoted by Peanuts Native; it is not the same kind of ID.

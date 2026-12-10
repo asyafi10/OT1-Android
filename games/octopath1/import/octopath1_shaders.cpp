@@ -249,6 +249,7 @@ struct PakEntryInfo {
     uint64_t uncomp_size = 0;
     uint32_t comp_method = 0;
     uint32_t block_count = 0;
+    bool is_gsc = false;      // Engine/GlobalShaderCache-*.bin
     bool abs_blocks = false;  // UE4 Pak v4: compression block offsets are absolute in the pak (v5+: relative to the entry)
 };
 
@@ -521,6 +522,7 @@ long extract_shaders(const nxi::GameImage& game, const std::string& out_dir,
                 e.uncomp_size = le64(idx.data() + q + 16);
                 e.comp_method = le32(idx.data() + q + 24);
                 e.abs_blocks = true;
+                e.is_gsc = name.find("GlobalShaderCache") != std::string::npos;
                 q += 48;  // 8+8+8+4 + Hash(20)
                 if (e.comp_method != 0) {
                     if (q + 4 > idx.size()) throw Fail("truncated UE4 Pak v4 entry blocks");
@@ -586,6 +588,7 @@ long extract_shaders(const nxi::GameImage& game, const std::string& out_dir,
         long written = 0;
         char line[512];
         size_t n_read = 0, n_fail = 0, n_lslg = 0, n_ctrl = 0, n_raw_glslc = 0, n_raw_code = 0;
+        size_t n_ztry = 0, n_zok = 0, n_zglslc = 0;
         uint64_t n_bytes = 0;
         auto count4 = [](const uint8_t* d, size_t n, uint8_t b0, uint8_t b1, uint8_t b2, uint8_t b3) {
             size_t c = 0, pos = 0;
@@ -631,6 +634,44 @@ long extract_shaders(const nxi::GameImage& game, const std::string& out_dir,
             written++;
         };
 
+        // Looks for a GLSLC control block (0x98761234) and its Maxwell code (0x12345678) inside one uncompressed blob.
+        auto try_blob = [&](const uint8_t* blob, size_t bsz) {
+            for (size_t c = 0; c + 0x710 <= bsz; c++) {
+                if (blob[c] != 0x34 || blob[c + 1] != 0x12 || blob[c + 2] != 0x76 || blob[c + 3] != 0x98) continue;
+                n_ctrl++;
+                const uint32_t s2 = le32(blob + c + 0x704);
+                if (s2 == 0 || s2 > bsz) continue;
+                bool matched = false;
+                for (size_t p0 = 0; p0 + s2 <= bsz; p0++) {
+                    if ((blob[p0] == 0x78 || blob[p0] == 0x79) && blob[p0 + 1] == 0x56 && blob[p0 + 2] == 0x34 &&
+                        blob[p0 + 3] == 0x12 && ctrl_fits_code(blob, bsz, p0, c)) {
+                        emit_stage(blob, bsz, p0, c, bsz - c);
+                        matched = true;
+                        break;
+                    }
+                }
+                if (matched) break;
+            }
+        };
+        // Inflates one zlib stream starting at src; returns the bytes consumed (0 when it is not a complete stream).
+        std::vector<uint8_t> zbuf(8u << 20);
+        size_t zlen = 0;
+        auto inflate_at = [&](const uint8_t* src, size_t avail) -> size_t {
+            z_stream zs{};
+            if (inflateInit(&zs) != Z_OK) return 0;
+            zs.next_in = const_cast<Bytef*>(src);
+            zs.avail_in = static_cast<uInt>(std::min<size_t>(avail, 16u << 20));
+            zs.next_out = zbuf.data();
+            zs.avail_out = static_cast<uInt>(zbuf.size());
+            const int r = inflate(&zs, Z_FINISH);
+            size_t used = 0;
+            if (r == Z_STREAM_END && zs.total_out >= 64) {
+                zlen = zs.total_out;
+                used = zs.total_in;
+            }
+            inflateEnd(&zs);
+            return used;
+        };
         std::vector<uint8_t> raw_buf, file_buf, dec_buf;
         const int total = std::max(1, int(candidates.size()));
 
@@ -645,6 +686,26 @@ long extract_shaders(const nxi::GameImage& game, const std::string& out_dir,
             const size_t n = file_buf.size();
             n_read++;
             n_bytes += n;
+            if (candidates[ci].is_gsc) {  // a small report on the global shader cache, to learn how shaders are stored
+                std::string rep_txt = "GlobalShaderCache: " + std::to_string(n) + " bytes\nfirst 192 bytes:\n";
+                char hx[16];
+                for (size_t i = 0; i < std::min<size_t>(192, n); i++) {
+                    std::snprintf(hx, sizeof hx, "%02x%s", data[i], (i % 16 == 15) ? "\n" : " ");
+                    rep_txt += hx;
+                }
+                rep_txt += "\nascii strings (8+ chars, first 60):\n";
+                int shown = 0;
+                for (size_t i = 0; i < n && shown < 60;) {
+                    size_t j = i;
+                    while (j < n && data[j] >= 32 && data[j] < 127) j++;
+                    if (j - i >= 8) {
+                        rep_txt += std::to_string(i) + ": " + std::string(reinterpret_cast<const char*>(data + i), std::min<size_t>(j - i, 100)) + "\n";
+                        shown++;
+                    }
+                    i = j + 1;
+                }
+                write_file(out_dir + "/pak_probe.txt", reinterpret_cast<const uint8_t*>(rep_txt.data()), rep_txt.size());
+            }
             if (ci < 400 && n >= 8) {  // raw scan of the first files: shaders stored without the LSLG wrapper?
                 n_raw_glslc += count4(data, n, 0x34, 0x12, 0x76, 0x98);
                 n_raw_code += count4(data, n, 0x78, 0x56, 0x34, 0x12);
@@ -705,16 +766,39 @@ long extract_shaders(const nxi::GameImage& game, const std::string& out_dir,
                     break;
                 }
             }
+
+            // Shaders kept as plain zlib streams (UE4.18): try to inflate every possible stream start.
+            for (size_t zp = 0; zp + 8 < n;) {
+                const uint8_t* h = static_cast<const uint8_t*>(std::memchr(data + zp, 0x78, n - zp - 8));
+                if (!h) break;
+                const size_t zi = size_t(h - data);
+                const uint8_t b1 = data[zi + 1];
+                if (b1 != 0x9c && b1 != 0xda && b1 != 0x5e && b1 != 0x01) {
+                    zp = zi + 1;
+                    continue;
+                }
+                n_ztry++;
+                const size_t used = inflate_at(data + zi, n - zi);
+                if (used == 0) {
+                    zp = zi + 1;
+                    continue;
+                }
+                n_zok++;
+                const size_t before = n_ctrl;
+                try_blob(zbuf.data(), zlen);
+                if (n_ctrl != before) n_zglslc++;
+                zp = zi + used;
+            }
         }
 
         {
-            char st[400];
+            char st[560];
             std::snprintf(st, sizeof st,
                           "shader scan: %zu candidate files, %zu read (%llu MB), %zu failed to read, 'LSLG' hits %zu, "
                           "GLSLC controls %zu, shader blocks written %ld; raw scan of the first 400 files: GLSLC magic %zu, "
-                          "Maxwell code magic %zu",
+                          "Maxwell code magic %zu; zlib streams tried %zu, inflated %zu, with GLSLC %zu",
                           candidates.size(), n_read, (unsigned long long)(n_bytes >> 20), n_fail, n_lslg, n_ctrl, written,
-                          n_raw_glslc, n_raw_code);
+                          n_raw_glslc, n_raw_code, n_ztry, n_zok, n_zglslc);
             OLOG("%s", st);
             if (written == 0) throw Fail(std::string("0 valid Maxwell shader blocks extracted from the pak (pak v") +
                                          std::to_string(pak_ver) + "). " + st + ". Full file list: pak_index.txt");

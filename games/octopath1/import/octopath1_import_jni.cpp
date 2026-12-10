@@ -139,6 +139,7 @@ int run(const std::vector<int>& nsp_fds, const std::vector<std::string>& nsp_nam
     long blocks = octopath1::extract_shaders(*game, extracted, [](int d, int t) { g_done = d, g_total = t; }, err);
     ensure_dir(data_dir);
     copy_file(extracted + "/pak_index.txt", data_dir + "/pak_index.txt");  // the list of files in the pak, for diagnosis
+    copy_file(extracted + "/pak_probe.txt", data_dir + "/pak_probe.txt");  // how the global shader cache is stored
     if (blocks < 0) return fail(err);
     __android_log_print(ANDROID_LOG_INFO, "octopath1import", "extracted %ld shader blocks", blocks);
 
