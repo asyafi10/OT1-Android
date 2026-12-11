@@ -787,6 +787,19 @@ void crash(int sig, siginfo_t* info, void* uc) {
     char tname[32] = "?";
     pthread_getname_np(pthread_self(), tname, sizeof(tname));
     nx::log("CRASH: signal %d, fault address %p, thread '%s' tid %ld", sig, info->si_addr, tname, long(gettid()));
+    {
+        const uint64_t a = reinterpret_cast<uint64_t>(info->si_addr);
+        const char* where = "outside every guest region";
+        if (a >= nx::kHeapBase && a < nx::kHeapBase + nx::kHeapMax)
+            where = a < nx::kHeapBase + nx::heap_size() ? "inside the heap (committed)"
+                                                         : "in the heap range but beyond the committed heap size";
+        else if (a >= nx::kAliasBase && a < nx::kAliasBase + nx::kAliasSize) where = "in the alias region";
+        else if (a >= nx::kStackBase && a < nx::kStackBase + nx::kStackSize) where = "in the stack region";
+        else if (a >= nx::kKernelBase && a < nx::kKernelBase + nx::kKernelSize) where = "in the kernel region";
+        nx::log("  fault address is %s: heap base %llx, committed heap %llx, address - heap base = %llx", where,
+                (unsigned long long)nx::kHeapBase, (unsigned long long)nx::heap_size(),
+                (unsigned long long)(a - nx::kHeapBase));
+    }
 #if NX_NCE
     // In the game's own code: its registers are in the signal's context, not in the thread's CPU.
     if (nx::self_thread()) {

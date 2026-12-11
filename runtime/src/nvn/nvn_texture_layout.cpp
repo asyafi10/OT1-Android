@@ -37,25 +37,82 @@ bool format_table_at(const LoadedModule& m, uint64_t off) {
            (word(0x44, 4) & 0xFF) == 16 && (word(0x86, 2) & 0xFFFF) == 0x0C0C;
 }
 
-uint64_t format_table() {
+// Where the format facts are: the dims pair (block width, block height) of format f is at dims0 + f * stride, and the
+// bytes per block is the byte at that address + rel. SDK 12 to 16 (and P5R, Wonder): 0x30-byte entries, dims at +8, bytes
+// at +16. Older NVN drivers (OT1's API 53) use another entry size; they are found by the run of ASTC block sizes.
+struct FormatTable {
+    uint64_t dims0 = 0;
+    uint32_t stride = 0x30;
+    int32_t rel = 8;
+};
+
+// ASTC block sizes in format order (4x4 .. 12x12): 14 entries of 16 bytes.
+constexpr uint8_t kAstcDims[14][2] = {{4, 4}, {5, 4}, {5, 5}, {6, 5},  {6, 6},   {8, 5},   {8, 6},
+                                      {8, 8}, {10, 5}, {10, 6}, {10, 8}, {10, 10}, {12, 10}, {12, 12}};
+
+FormatTable find_generic_table(const LoadedModule& m) {
+    const uint8_t* d = reinterpret_cast<const uint8_t*>(m.base);
+    const size_t n = m.size;
+    size_t best_run = 0, best_p = 0, best_s = 0;
+    for (size_t p = 0x100; p + 14 * 0x80 < n; p++) {
+        if (d[p] != 4 || d[p + 1] != 4) continue;
+        for (uint32_t S = 0x10; S <= 0x80; S += 4) {
+            size_t k = 1;
+            while (k < 14 && d[p + k * S] == kAstcDims[k][0] && d[p + k * S + 1] == kAstcDims[k][1]) k++;
+            if (k > best_run) best_run = k, best_p = p, best_s = S;
+            if (k < 14) continue;
+            // ASTC 12x12 is format 0x86 (UNORM run: starts at 0x79) or 0x94 (sRGB run: starts at 0x87).
+            for (uint32_t first : {0x79u, 0x87u}) {
+                if (p < size_t(first) * S) continue;
+                const size_t dims0 = p - size_t(first) * S;
+                if (dims0 + size_t(0x100) * S > n) continue;
+                for (int32_t rel = -int32_t(S) + 2; rel < int32_t(S); rel++) {
+                    if (rel == 0 || rel == 1) continue;
+                    bool ok = true;
+                    for (size_t j = 0; j < 14 && ok; j++) ok = d[p + j * S + rel] == 16;
+                    ok = ok && d[dims0 + S] == 1 && d[dims0 + S + 1] == 1 && d[dims0 + S + rel] == 1;           // R8
+                    ok = ok && d[dims0 + 0x44 * S] == 4 && d[dims0 + 0x44 * S + 1] == 4 && d[dims0 + 0x44 * S + rel] == 16;  // BC3
+                    if (ok) return {m.base + dims0, S, rel};
+                }
+            }
+        }
+    }
+    // Not found: say how far the closest run got and show the bytes there, to read the layout by hand.
+    log("nvn: no ASTC run in the driver; closest: %zu of 14 sizes at stride 0x%zx near %s", best_run, best_s,
+        describe(m.base + best_p).c_str());
+    if (best_p + 64 < n) {
+        char hex[200] = {};
+        for (int i = 0; i < 48; i++) std::snprintf(hex + i * 3, 4, "%02x ", d[best_p - 8 + i]);
+        log("nvn: bytes from %s - 8: %s", describe(m.base + best_p).c_str(), hex);
+    }
+    return {};
+}
+
+FormatTable format_table() {
     const LoadedModule* m = module_at(find_symbol("nvnBootstrapLoader"));
-    if (!m) return 0;
-    if (format_table_at(*m, kFormatTable)) return m->base + kFormatTable;
+    if (!m) return {};
+    if (format_table_at(*m, kFormatTable)) return {m->base + kFormatTable + 8, kFormatEntry, 8};
     for (uint64_t off = 0; off + uint64_t(kFormatCount) * kFormatEntry <= m->size; off += 4)
         if (format_table_at(*m, off)) {
             log("nvn: format table at %s", describe(m->base + off).c_str());
-            return m->base + off;
+            return {m->base + off + 8, kFormatEntry, 8};
         }
+    FormatTable t = find_generic_table(*m);
+    if (t.dims0) {
+        log("nvn: format table (found by its ASTC sizes) dims at %s, entry 0x%x bytes, bytes-per-block at %+d",
+            describe(t.dims0).c_str(), t.stride, t.rel);
+        return t;
+    }
     log("nvn: format table not found: every format taken as 1x1, 4 bytes");
-    return 0;
+    return {};
 }
 
 FormatInfo format_info(uint32_t format) {
-    static const uint64_t table = format_table();
+    static const FormatTable table = format_table();
     FormatInfo f;
-    if (!table || format >= kFormatCount) return f;
-    const uint32_t* e = reinterpret_cast<const uint32_t*>(table + uint64_t(format) * kFormatEntry);
-    uint32_t bw = e[2] & 0xFF, bh = (e[2] >> 8) & 0xFF, bytes = e[4] & 0xFF;
+    if (!table.dims0 || format >= kFormatCount) return f;
+    const uint8_t* e = reinterpret_cast<const uint8_t*>(table.dims0 + uint64_t(format) * table.stride);
+    uint32_t bw = e[0], bh = e[1], bytes = e[table.rel];
     if (bw && bh && bytes) f = {bw, bh, bytes};
     return f;
 }

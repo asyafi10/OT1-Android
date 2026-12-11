@@ -50,3 +50,11 @@ name contains "update" are placed after the base. The importer and the runtime o
   missing proc names ("nvn: this SDK's driver has no proc ...") and no longer calls them. Set NX_NVN_REAL=1 in config.txt to
   list every proc's driver address in nvn_trace.txt ("# real <name> = 0" means missing).
 
+## Third start (NVN proc check)
+- With NX_NVN_REAL=1 the trace lists 462 driver procs; the only one OT1's NVN API 53 does not have is
+  `nvnTextureBuilderGetPackagedTextureLayout` (the runtime now answers 0 for it; textures are not packaged in UE4.18).
+- Next crash: a memcpy of 0x1e0 bytes (guest main+c6a404 -> sdk memcpy) to 0x511498ba80, an address outside the 4 GB
+  reserve (heap starts at 0x5000000000), from the render/RHI thread right after the first textures were created while every
+  texture format was taken as 1x1/4 bytes. Wrong sizes are the prime suspect; the format table is now also searched
+  generically (run of the 14 ASTC block sizes, any entry size; checked on synthetic tables only).
+
